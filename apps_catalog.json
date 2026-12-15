@@ -1,0 +1,21 @@
+{
+  "updated_at": "2026-12-15",
+  "apps": [
+    {
+      "id": "autodrive_home",
+      "name": "AutoDrive Home (Bản mới nhất)",
+      "version": "1.1.0",
+      "size": "~18 MB",
+      "description": "Cập nhật trực tiếp AutoDrive Home mới nhất khi bạn đẩy APK lên GitHub Releases.",
+      "apk_url": "https://github.com/titnnvn1990-droid/vietnam-traffic-db/releases/latest/download/AutoDriveHome.apk"
+    },
+    {
+      "id": "sample_car_app",
+      "name": "Mẫu: Thêm ứng dụng ô tô của bạn",
+      "version": "1.0",
+      "size": "Tùy chỉnh",
+      "description": "Upload file .apk lên GitHub Releases của repo vietnam-traffic-db rồi sửa file apps_catalog.json là ứng dụng sẽ tự hiện ở đây để tải & cài 1 chạm.",
+      "apk_url": ""
+    }
+  ]
+}
