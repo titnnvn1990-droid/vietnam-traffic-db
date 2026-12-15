@@ -9,6 +9,7 @@ Uses standard B-Tree bounding-box indexes (100% compatible with all Android car 
 
 import csv
 import datetime
+import hashlib
 import json
 import math
 import os
@@ -76,6 +77,8 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
         self.seg_batch = []
         self.cam_count = 0
         self.seg_count = 0
+        self.explicit_seg_count = 0
+        self.inferred_seg_count = 0
 
     def flush_cams(self):
         if self.cam_batch:
@@ -89,7 +92,7 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
     def flush_segs(self):
         if self.seg_batch:
             self.conn.executemany(
-                "INSERT INTO road_segments(max_speed, bearing, oneway, road_name, min_lat, max_lat, min_lon, max_lon, polyline) VALUES (?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO road_segments(max_speed, is_explicit, bearing, oneway, road_name, min_lat, max_lat, min_lon, max_lon, polyline) VALUES (?,?,?,?,?,?,?,?,?,?)",
                 self.seg_batch,
             )
             self.seg_count += len(self.seg_batch)
@@ -119,6 +122,7 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
         if not hw:
             return
         explicit = parse_maxspeed(tags.get("maxspeed", ""))
+        is_explicit = 1 if explicit is not None else 0
         max_spd = explicit if explicit is not None else INFERRED_SPEED_BY_HIGHWAY.get(hw)
         if not max_spd:
             return
@@ -145,8 +149,12 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
             brg = calc_bearing(sub[0][0], sub[0][1], sub[-1][0], sub[-1][1])
             poly = encode_polyline(sub)
             self.seg_batch.append(
-                (max_spd, brg, oneway, road_name, min(lats), max(lats), min(lons), max(lons), poly)
+                (max_spd, is_explicit, brg, oneway, road_name, min(lats), max(lats), min(lons), max(lons), poly)
             )
+            if is_explicit == 1:
+                self.explicit_seg_count += 1
+            else:
+                self.inferred_seg_count += 1
         if len(self.seg_batch) >= 2000:
             self.flush_segs()
 
@@ -175,6 +183,7 @@ def init_db(db_path: str) -> sqlite3.Connection:
         CREATE TABLE road_segments (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             max_speed INTEGER NOT NULL,
+            is_explicit INTEGER NOT NULL DEFAULT 0,
             bearing INTEGER NOT NULL DEFAULT -1,
             oneway INTEGER NOT NULL DEFAULT 0,
             road_name TEXT NOT NULL DEFAULT '',
@@ -244,6 +253,8 @@ def main():
             ("region", "VN"),
             ("cameras", str(total_cams)),
             ("segments", str(handler.seg_count)),
+            ("explicit_segments", str(handler.explicit_seg_count)),
+            ("inferred_segments", str(handler.inferred_seg_count)),
         ],
     )
     conn.commit()
@@ -251,18 +262,31 @@ def main():
     conn.close()
 
     size_bytes = os.path.getsize(out_db)
+    h = hashlib.sha256()
+    with open(out_db, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    sha256_hex = h.hexdigest()
+
     version_meta = {
         "version": version_tag,
         "updated_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "cameras": total_cams,
         "segments": handler.seg_count,
+        "explicit_segments": handler.explicit_seg_count,
+        "inferred_segments": handler.inferred_seg_count,
         "size_bytes": size_bytes,
+        "sha256": sha256_hex,
         "db_file": "vietnam_traffic.db",
     }
     with open("version.json", "w", encoding="utf-8") as f:
         json.dump(version_meta, f, indent=2, ensure_ascii=False)
 
-    print(f"Built {out_db} ({size_bytes / 1024 / 1024:.2f} MB) | cameras={total_cams}, segments={handler.seg_count}")
+    print(
+        f"Built {out_db} ({size_bytes / 1024 / 1024:.2f} MB, sha256={sha256_hex[:12]}...) | "
+        f"cameras={total_cams}, segments={handler.seg_count} "
+        f"(explicit={handler.explicit_seg_count}, inferred={handler.inferred_seg_count})"
+    )
 
 
 if __name__ == "__main__":
