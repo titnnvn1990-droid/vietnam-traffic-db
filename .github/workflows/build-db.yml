@@ -1,0 +1,45 @@
+name: Build Vietnam Traffic SQLite DB
+
+on:
+  schedule:
+    # Run every Sunday at 02:00 UTC (09:00 Vietnam time)
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+  push:
+    paths:
+      - "community_cameras.csv"
+      - "build_from_pbf.py"
+
+permissions:
+  contents: write
+
+jobs:
+  build-db:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install pyosmium
+        run: pip install --no-cache-dir osmium
+
+      - name: Download Geofabrik Vietnam PBF
+        run: curl -fSL https://download.geofabrik.de/asia/vietnam-latest.osm.pbf -o vietnam-latest.osm.pbf
+
+      - name: Build vietnam_traffic.db and version.json
+        run: python build_from_pbf.py vietnam-latest.osm.pbf vietnam_traffic.db community_cameras.csv
+
+      - name: Publish to GitHub Release (latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Vietnam Traffic DB (Latest)
+          make_latest: true
+          files: |
+            vietnam_traffic.db
+            version.json
