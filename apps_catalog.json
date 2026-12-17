@@ -4,11 +4,11 @@
     {
       "id": "autodrive_home",
       "name": "AutoDrive Home (Bản mới nhất)",
-      "version": "1.2.0",
+      "version": "1.2.1",
       "size": "22.1 MB",
       "package_name": "com.autodrive.home",
-      "sha256": "cc8d338013f387a4e68f08861f67c7e200c5162e1bc0964c8e9eca51736a97d6",
-      "description": "Nhạc Offline (Bộ nhớ & USB) + hiệu ứng đĩa xoay/sóng nhạc, chỉnh độ trong suốt nền, sửa lỗi hiện giới hạn tốc độ 4G/OSM.",
+      "sha256": "7a9a5a0c27111d469f2af3f70f345fec4148b797c5a9d13bb8d9157bbc0e06e0",
+      "description": "Sửa triệt để lỗi truy vấn tốc độ SQLite chậm 100x trên đầu xe + Nhạc Offline & hiệu ứng đĩa xoay/sóng nhạc + độ trong suốt nền.",
       "apk_url": "https://github.com/titnnvn1990-droid/vietnam-traffic-db/releases/latest/download/AutoDriveHome.apk"
     },
     {
