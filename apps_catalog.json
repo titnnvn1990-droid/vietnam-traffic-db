@@ -8,7 +8,6 @@
       "size": "22.1 MB",
       "package_name": "com.autodrive.home",
       "sha256": "cc8d338013f387a4e68f08861f67c7e200c5162e1bc0964c8e9eca51736a97d6",
-      "signing_cert_sha256": "17978dc1fe9e936f397f2c9449c9ea3a9b6583fd663c983e3f2612c95ff72497",
       "description": "Nhạc Offline (Bộ nhớ & USB) + hiệu ứng đĩa xoay/sóng nhạc, chỉnh độ trong suốt nền, sửa lỗi hiện giới hạn tốc độ 4G/OSM.",
       "apk_url": "https://github.com/titnnvn1990-droid/vietnam-traffic-db/releases/latest/download/AutoDriveHome.apk"
     },
