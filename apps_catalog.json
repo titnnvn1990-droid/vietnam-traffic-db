@@ -4,11 +4,11 @@
     {
       "id": "autodrive_home",
       "name": "AutoDrive Home (Bản mới nhất)",
-      "version": "1.2.2",
+      "version": "1.2.3",
       "size": "22.1 MB",
       "package_name": "com.autodrive.home",
-      "sha256": "726c3288ee7fb5efd888b86b6f53bc2ecfdf7de88bfd9b91ead50e42d5fa5731",
-      "description": "Sửa lỗi TTS im tiếng & nhạc bị nhỏ vĩnh viễn (tự trả âm lượng sau 4.5s + chuông bíp), giữ biển tốc độ 15s chống nhảy '--' qua ngã tư, đọc báo khi giảm tốc độ.",
+      "sha256": "627e4e7ad612976c483bf3fd5cef069abf6b64bf91c7ce52c3bd6b5c5a0bbbb9",
+      "description": "Thêm thanh chỉnh ngưỡng báo quá tốc độ (+0/+2/+3/+5/+8/+10 km/h), gia cố đọc JSON Goong + hiện phản hồi Goong, tự nhận diện KDC (50/60 km/h) trong DB mới.",
       "apk_url": "https://github.com/titnnvn1990-droid/vietnam-traffic-db/releases/latest/download/AutoDriveHome.apk"
     },
     {
