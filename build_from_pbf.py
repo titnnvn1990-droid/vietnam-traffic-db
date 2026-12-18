@@ -3,8 +3,13 @@
 Builds `vietnam_traffic.db` (SQLite) and `version.json` from Geofabrik `vietnam-latest.osm.pbf`
 plus `community_cameras.csv`.
 
-Designed to run in GitHub Actions weekly (free, zero server cost).
-Uses standard B-Tree bounding-box indexes (100% compatible with all Android car head units).
+Upgraded 2-pass extractor:
+- Pass 1: Collects urban / town / residential zones (`place=city|town|suburb|quarter` and
+  `landuse=residential|commercial|retail`) into a compact spatial grid (~440m cells).
+- Pass 2: Extracts roads & cameras. For roads without an explicit `maxspeed` tag that pass
+  through urban/residential zones (e.g. QL37 through Thị trấn Hùng Sơn), applies Vietnam
+  Thông tư 31/2019/TT-BGTVT urban speed limits (50 km/h two-way, 60 km/h dual/oneway >= 2 lanes)
+  and appends `(KDC)` to `road_name`.
 """
 
 import csv
@@ -19,7 +24,7 @@ import sys
 
 import osmium
 
-# Vietnam default speed limit inference when OSM way has no explicit `maxspeed` tag
+# Vietnam default speed limit inference OUTSIDE urban zones when OSM has no explicit `maxspeed`
 INFERRED_SPEED_BY_HIGHWAY = {
     "motorway": 100,
     "motorway_link": 60,
@@ -30,6 +35,19 @@ INFERRED_SPEED_BY_HIGHWAY = {
     "secondary": 60,
     "tertiary": 50,
 }
+
+# ~440m spatial grid cell size (in degrees) for fast O(1) urban/residential zone lookup
+URBAN_CELL_DEG = 0.004
+
+# Radius (in grid cells) around OSM place nodes
+PLACE_RADIUS_CELLS = {
+    "city": 8,      # ~3.5 km
+    "town": 3,      # ~1.3 km (e.g. Thị trấn Hùng Sơn / Đại Từ)
+    "suburb": 3,    # ~1.3 km
+    "quarter": 2,   # ~0.9 km
+}
+
+URBAN_LANDUSE = {"residential", "commercial", "retail"}
 
 
 def parse_maxspeed(raw: str) -> int | None:
@@ -42,6 +60,13 @@ def parse_maxspeed(raw: str) -> int | None:
     if "mph" in raw.lower():
         val = round(val * 1.60934)
     return val if 10 <= val <= 160 else None
+
+
+def parse_lanes(raw: str) -> int:
+    if not raw:
+        return 0
+    m = re.search(r"(\d+)", raw)
+    return int(m.group(1)) if m else 0
 
 
 def calc_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> int:
@@ -69,16 +94,70 @@ def encode_polyline(points: list[tuple[float, float]]) -> str:
     return "".join(result)
 
 
+class UrbanZoneCollector(osmium.SimpleHandler):
+    """Pass 1: Collects urban/town/residential cells into a lightweight spatial set."""
+
+    def __init__(self):
+        super().__init__()
+        self.urban_cells: set[tuple[int, int]] = set()
+        self.place_count = 0
+        self.landuse_count = 0
+
+    def _mark_disk(self, lat: float, lon: float, radius_cells: int):
+        cy = int(round(lat / URBAN_CELL_DEG))
+        cx = int(round(lon / URBAN_CELL_DEG))
+        r2 = radius_cells * radius_cells
+        for dy in range(-radius_cells, radius_cells + 1):
+            for dx in range(-radius_cells, radius_cells + 1):
+                if dy * dy + dx * dx <= r2:
+                    self.urban_cells.add((cy + dy, cx + dx))
+
+    def node(self, n):
+        place = n.tags.get("place", "").lower()
+        r = PLACE_RADIUS_CELLS.get(place)
+        if r is not None and n.location.valid():
+            self._mark_disk(n.location.lat, n.location.lon, r)
+            self.place_count += 1
+
+    def way(self, w):
+        lu = w.tags.get("landuse", "").lower()
+        if lu not in URBAN_LANDUSE:
+            return
+        lats = []
+        lons = []
+        for nd in w.nodes:
+            if nd.location.valid():
+                lats.append(nd.location.lat)
+                lons.append(nd.location.lon)
+                cy = int(round(nd.location.lat / URBAN_CELL_DEG))
+                cx = int(round(nd.location.lon / URBAN_CELL_DEG))
+                self.urban_cells.add((cy, cx))
+        if not lats:
+            return
+        min_cy = int(round(min(lats) / URBAN_CELL_DEG))
+        max_cy = int(round(max(lats) / URBAN_CELL_DEG))
+        min_cx = int(round(min(lons) / URBAN_CELL_DEG))
+        max_cx = int(round(max(lons) / URBAN_CELL_DEG))
+        # Fill bounding box for reasonably sized residential polygons (<= 6x6 km)
+        if (max_cy - min_cy) <= 14 and (max_cx - min_cx) <= 14:
+            for cy in range(min_cy, max_cy + 1):
+                for cx in range(min_cx, max_cx + 1):
+                    self.urban_cells.add((cy, cx))
+        self.landuse_count += 1
+
+
 class VietnamOsmExtractor(osmium.SimpleHandler):
-    def __init__(self, conn: sqlite3.Connection):
+    def __init__(self, conn: sqlite3.Connection, urban_cells: set[tuple[int, int]]):
         super().__init__()
         self.conn = conn
+        self.urban_cells = urban_cells
         self.cam_batch = []
         self.seg_batch = []
         self.cam_count = 0
         self.seg_count = 0
         self.explicit_seg_count = 0
         self.inferred_seg_count = 0
+        self.urban_seg_count = 0
 
     def flush_cams(self):
         if self.cam_batch:
@@ -123,8 +202,8 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
             return
         explicit = parse_maxspeed(tags.get("maxspeed", ""))
         is_explicit = 1 if explicit is not None else 0
-        max_spd = explicit if explicit is not None else INFERRED_SPEED_BY_HIGHWAY.get(hw)
-        if not max_spd:
+        base_spd = explicit if explicit is not None else INFERRED_SPEED_BY_HIGHWAY.get(hw)
+        if not base_spd:
             return
 
         pts = []
@@ -135,9 +214,12 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
             return
 
         oneway = 1 if tags.get("oneway", "").lower() in ("yes", "1", "true") or hw == "motorway" else 0
-        road_name = tags.get("name", tags.get("ref", ""))
-        if not road_name and explicit is None:
-            road_name = hw.replace("_", " ").title()
+        lanes = parse_lanes(tags.get("lanes", ""))
+        is_dual = (oneway == 1 and lanes >= 2) or lanes >= 4 or tags.get("dual_carriageway", "").lower() == "yes"
+
+        base_name = tags.get("name", tags.get("ref", ""))
+        if not base_name and explicit is None:
+            base_name = hw.replace("_", " ").title()
 
         chunk_size = 10
         for start in range(0, len(pts) - 1, chunk_size):
@@ -146,6 +228,22 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
                 continue
             lats = [p[0] for p in sub]
             lons = [p[1] for p in sub]
+            mid_lat = (lats[0] + lats[-1]) * 0.5
+            mid_lon = (lons[0] + lons[-1]) * 0.5
+
+            max_spd = base_spd
+            road_name = base_name
+            if is_explicit == 0 and hw not in ("motorway", "motorway_link"):
+                cell = (int(round(mid_lat / URBAN_CELL_DEG)), int(round(mid_lon / URBAN_CELL_DEG)))
+                if cell in self.urban_cells:
+                    # Vietnam Thông tư 31/2019/TT-BGTVT: inside urban/residential zone (KDC)
+                    max_spd = 60 if is_dual else 50
+                    if road_name and "(KDC)" not in road_name:
+                        road_name = f"{road_name} (KDC)"
+                    elif not road_name:
+                        road_name = "Khu dân cư"
+                    self.urban_seg_count += 1
+
             brg = calc_bearing(sub[0][0], sub[0][1], sub[-1][0], sub[-1][1])
             poly = encode_polyline(sub)
             self.seg_batch.append(
@@ -228,9 +326,17 @@ def main():
     out_db = sys.argv[2] if len(sys.argv) > 2 else "vietnam_traffic.db"
     community_csv = sys.argv[3] if len(sys.argv) > 3 else "community_cameras.csv"
 
+    print(f"Pass 1: Collecting urban/town/residential zones from {pbf_path}...")
+    urban_collector = UrbanZoneCollector()
+    urban_collector.apply_file(pbf_path, locations=True, idx="flex_mem")
+    print(
+        f"Collected {len(urban_collector.urban_cells)} urban cells "
+        f"(places={urban_collector.place_count}, landuse={urban_collector.landuse_count})"
+    )
+
     conn = init_db(out_db)
-    handler = VietnamOsmExtractor(conn)
-    print(f"Processing {pbf_path} with pyosmium...")
+    handler = VietnamOsmExtractor(conn, urban_collector.urban_cells)
+    print(f"Pass 2: Extracting roads & cameras from {pbf_path}...")
     handler.apply_file(pbf_path, locations=True, idx="flex_mem")
     handler.flush_cams()
     handler.flush_segs()
@@ -255,6 +361,7 @@ def main():
             ("segments", str(handler.seg_count)),
             ("explicit_segments", str(handler.explicit_seg_count)),
             ("inferred_segments", str(handler.inferred_seg_count)),
+            ("urban_segments", str(handler.urban_seg_count)),
         ],
     )
     conn.commit()
@@ -275,6 +382,7 @@ def main():
         "segments": handler.seg_count,
         "explicit_segments": handler.explicit_seg_count,
         "inferred_segments": handler.inferred_seg_count,
+        "urban_segments": handler.urban_seg_count,
         "size_bytes": size_bytes,
         "sha256": sha256_hex,
         "db_file": "vietnam_traffic.db",
@@ -285,7 +393,7 @@ def main():
     print(
         f"Built {out_db} ({size_bytes / 1024 / 1024:.2f} MB, sha256={sha256_hex[:12]}...) | "
         f"cameras={total_cams}, segments={handler.seg_count} "
-        f"(explicit={handler.explicit_seg_count}, inferred={handler.inferred_seg_count})"
+        f"(explicit={handler.explicit_seg_count}, inferred={handler.inferred_seg_count}, urban_kdc={handler.urban_seg_count})"
     )
 
 
