@@ -1,14 +1,14 @@
 {
-  "updated_at": "2026-12-17",
+  "updated_at": "2026-12-18",
   "apps": [
     {
       "id": "autodrive_home",
       "name": "AutoDrive Home (Bản mới nhất)",
-      "version": "1.2.1",
+      "version": "1.2.2",
       "size": "22.1 MB",
       "package_name": "com.autodrive.home",
-      "sha256": "7a9a5a0c27111d469f2af3f70f345fec4148b797c5a9d13bb8d9157bbc0e06e0",
-      "description": "Sửa triệt để lỗi truy vấn tốc độ SQLite chậm 100x trên đầu xe + Nhạc Offline & hiệu ứng đĩa xoay/sóng nhạc + độ trong suốt nền.",
+      "sha256": "726c3288ee7fb5efd888b86b6f53bc2ecfdf7de88bfd9b91ead50e42d5fa5731",
+      "description": "Sửa lỗi TTS im tiếng & nhạc bị nhỏ vĩnh viễn (tự trả âm lượng sau 4.5s + chuông bíp), giữ biển tốc độ 15s chống nhảy '--' qua ngã tư, đọc báo khi giảm tốc độ.",
       "apk_url": "https://github.com/titnnvn1990-droid/vietnam-traffic-db/releases/latest/download/AutoDriveHome.apk"
     },
     {
