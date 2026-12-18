@@ -4,12 +4,14 @@ Builds `vietnam_traffic.db` (SQLite) and `version.json` from Geofabrik `vietnam-
 plus `community_cameras.csv`.
 
 Upgraded 2-pass extractor:
-- Pass 1: Collects urban / town / residential zones (`place=city|town|suburb|quarter` and
-  `landuse=residential|commercial|retail`) into a compact spatial grid (~440m cells).
-- Pass 2: Extracts roads & cameras. For roads without an explicit `maxspeed` tag that pass
-  through urban/residential zones (e.g. QL37 through Thị trấn Hùng Sơn), applies Vietnam
-  Thông tư 31/2019/TT-BGTVT urban speed limits (50 km/h two-way, 60 km/h dual/oneway >= 2 lanes)
-  and appends `(KDC)` to `road_name`.
+- Pass 1: Collects urban core cells (`place=city|town|suburb`) and residential/commercial
+  landuse cells (`landuse=residential|commercial|retail`) into separate spatial grids (~440m cells).
+- Pass 2: Extracts roads & cameras. For roads without an explicit `maxspeed` tag:
+  - `trunk`: ONLY downgraded to KDC inside actual city/town cores (`place_cells`, never rural
+    village `landuse=residential` polygons), getting 60 km/h if dual/lanes>=2 else 50 km/h.
+  - `primary`: downgraded to 50/60 km/h inside `place_cells`.
+  - `secondary`: downgraded to 50/60 km/h inside `place_cells` or `landuse_cells`.
+  Appends `(KDC)` to `road_name` for downgraded segments.
 """
 
 import csv
@@ -39,12 +41,11 @@ INFERRED_SPEED_BY_HIGHWAY = {
 # ~440m spatial grid cell size (in degrees) for fast O(1) urban/residential zone lookup
 URBAN_CELL_DEG = 0.004
 
-# Radius (in grid cells) around OSM place nodes
+# Radius (in grid cells) around OSM place nodes (tightened to urban cores)
 PLACE_RADIUS_CELLS = {
-    "city": 8,      # ~3.5 km
-    "town": 3,      # ~1.3 km (e.g. Thị trấn Hùng Sơn / Đại Từ)
-    "suburb": 3,    # ~1.3 km
-    "quarter": 2,   # ~0.9 km
+    "city": 4,      # ~1.7 km city core
+    "town": 2,      # ~0.85 km town core (e.g. Thị trấn Hùng Sơn)
+    "suburb": 2,    # ~0.85 km urban district
 }
 
 URBAN_LANDUSE = {"residential", "commercial", "retail"}
@@ -95,11 +96,12 @@ def encode_polyline(points: list[tuple[float, float]]) -> str:
 
 
 class UrbanZoneCollector(osmium.SimpleHandler):
-    """Pass 1: Collects urban/town/residential cells into a lightweight spatial set."""
+    """Pass 1: Collects urban core place cells and landuse cells into separate spatial sets."""
 
     def __init__(self):
         super().__init__()
-        self.urban_cells: set[tuple[int, int]] = set()
+        self.place_cells: set[tuple[int, int]] = set()
+        self.landuse_cells: set[tuple[int, int]] = set()
         self.place_count = 0
         self.landuse_count = 0
 
@@ -110,7 +112,7 @@ class UrbanZoneCollector(osmium.SimpleHandler):
         for dy in range(-radius_cells, radius_cells + 1):
             for dx in range(-radius_cells, radius_cells + 1):
                 if dy * dy + dx * dx <= r2:
-                    self.urban_cells.add((cy + dy, cx + dx))
+                    self.place_cells.add((cy + dy, cx + dx))
 
     def node(self, n):
         place = n.tags.get("place", "").lower()
@@ -131,7 +133,7 @@ class UrbanZoneCollector(osmium.SimpleHandler):
                 lons.append(nd.location.lon)
                 cy = int(round(nd.location.lat / URBAN_CELL_DEG))
                 cx = int(round(nd.location.lon / URBAN_CELL_DEG))
-                self.urban_cells.add((cy, cx))
+                self.landuse_cells.add((cy, cx))
         if not lats:
             return
         min_cy = int(round(min(lats) / URBAN_CELL_DEG))
@@ -142,15 +144,21 @@ class UrbanZoneCollector(osmium.SimpleHandler):
         if (max_cy - min_cy) <= 14 and (max_cx - min_cx) <= 14:
             for cy in range(min_cy, max_cy + 1):
                 for cx in range(min_cx, max_cx + 1):
-                    self.urban_cells.add((cy, cx))
+                    self.landuse_cells.add((cy, cx))
         self.landuse_count += 1
 
 
 class VietnamOsmExtractor(osmium.SimpleHandler):
-    def __init__(self, conn: sqlite3.Connection, urban_cells: set[tuple[int, int]]):
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        place_cells: set[tuple[int, int]],
+        landuse_cells: set[tuple[int, int]],
+    ):
         super().__init__()
         self.conn = conn
-        self.urban_cells = urban_cells
+        self.place_cells = place_cells
+        self.landuse_cells = landuse_cells
         self.cam_batch = []
         self.seg_batch = []
         self.cam_count = 0
@@ -233,11 +241,22 @@ class VietnamOsmExtractor(osmium.SimpleHandler):
 
             max_spd = base_spd
             road_name = base_name
-            if is_explicit == 0 and hw not in ("motorway", "motorway_link"):
+            if is_explicit == 0 and hw in ("trunk", "primary", "secondary"):
                 cell = (int(round(mid_lat / URBAN_CELL_DEG)), int(round(mid_lon / URBAN_CELL_DEG)))
-                if cell in self.urban_cells:
-                    # Vietnam Thông tư 31/2019/TT-BGTVT: inside urban/residential zone (KDC)
-                    max_spd = 60 if is_dual else 50
+                in_kdc = False
+                if hw == "trunk":
+                    if cell in self.place_cells:
+                        max_spd = 60 if (is_dual or lanes >= 2) else 50
+                        in_kdc = True
+                elif hw == "primary":
+                    if cell in self.place_cells:
+                        max_spd = 60 if is_dual else 50
+                        in_kdc = True
+                elif hw == "secondary":
+                    if cell in self.place_cells or cell in self.landuse_cells:
+                        max_spd = 60 if is_dual else 50
+                        in_kdc = True
+                if in_kdc:
                     if road_name and "(KDC)" not in road_name:
                         road_name = f"{road_name} (KDC)"
                     elif not road_name:
@@ -330,12 +349,15 @@ def main():
     urban_collector = UrbanZoneCollector()
     urban_collector.apply_file(pbf_path, locations=True, idx="flex_mem")
     print(
-        f"Collected {len(urban_collector.urban_cells)} urban cells "
+        f"Collected {len(urban_collector.place_cells)} place cells, "
+        f"{len(urban_collector.landuse_cells)} landuse cells "
         f"(places={urban_collector.place_count}, landuse={urban_collector.landuse_count})"
     )
 
     conn = init_db(out_db)
-    handler = VietnamOsmExtractor(conn, urban_collector.urban_cells)
+    handler = VietnamOsmExtractor(
+        conn, urban_collector.place_cells, urban_collector.landuse_cells
+    )
     print(f"Pass 2: Extracting roads & cameras from {pbf_path}...")
     handler.apply_file(pbf_path, locations=True, idx="flex_mem")
     handler.flush_cams()
